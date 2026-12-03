@@ -71,6 +71,10 @@ Add a new class by dropping in a single table — no engine changes required.
   `IsSpellKnown`, so talents you never specced simply never appear — and the
   list survives a respec. One Fire/Arcane mage module, one Affliction/Destro/Demo
   warlock module.
+- **Any client language.** The configs are written in English, but every entry
+  is resolved to its spell ID and back to the name your client actually uses at
+  load time, so the HUD fills in on zhCN, zhTW, ruRU, koKR, deDE, frFR and esES
+  clients as well as enUS.
 - **Smart auras.** DoTs and debuffs show on the target with a top-to-bottom
   cooldown sweep (ElvUI nameplate style).
   `playerOnly` entries only count *your* copy, so another caster's Corruption,
@@ -198,6 +202,9 @@ Register the class token in the `MODULES` table in `TrackerCore.lua` and add a
 ## Notes
 
 - Built and tuned for **WotLK 3.3.5a**, `Interface: 30300`.
+- Spell names in a config are **enUS**. `TrackerCore/SpellIDs.lua` maps each one
+  to its spell ID, and the core asks the client for the name it uses, so a new
+  entry needs a row there to work on a non-English client.
 - Each module behaves the same on every class thanks to the shared `/tracker`.
 - The core owns `TrackerCoreDB`; per-class saved variables are adopted on first
   run so existing layouts are preserved.

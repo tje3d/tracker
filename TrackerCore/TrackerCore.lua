@@ -106,6 +106,67 @@ function Core:InitModule(CONFIG)
     local PREFIX = CONFIG.printColor .. ADDON_NAME .. "|r"
 
     -- =======================================================================
+    -- CLIENT LOCALE
+    --
+    -- Configs are written in enUS, but every lookup the engine does is by
+    -- spell name: GetSpellName from the spellbook, the action bar, UnitAura,
+    -- GetSpellCooldown. On a non-English client all of those answer with
+    -- localized names, so "Arcane Blast" matches nothing, every entry is
+    -- filtered out as unknown and the HUD builds empty. Each entry is
+    -- resolved once, up front, to the name the client itself uses for the
+    -- spell: the entry's own spellID when it has one, otherwise the ID from
+    -- TrackerCore.SpellIDs. The configured name stays as the fallback, so an
+    -- unknown spell behaves exactly as it did before.
+    -- =======================================================================
+    local SPELL_IDS = Core.SpellIDs or {}
+
+    local function ResolveName(data)
+        if not data.locName then
+            local id = data.spellID or SPELL_IDS[data.name]
+            data.locName = (id and GetSpellInfo(id)) or data.name
+        end
+        return data.locName
+    end
+
+    -- The name every lookup below should use.
+    local function NameOf(data)
+        return data.locName or data.name
+    end
+
+    local function ResolveList(list)
+        if not list then return end
+        for i = 1, #list do
+            local entry = list[i]
+            ResolveName(entry)
+            local alts = entry.altAuras
+            if alts then
+                for k = 1, #alts do ResolveName(alts[k]) end
+            end
+        end
+    end
+
+    local function ResolveConfig()
+        ResolveList(CONFIG.cooldowns)
+        ResolveList(CONFIG.abilities)
+        ResolveList(COMMON_ABILITIES)
+
+        local rot = CONFIG.rotation
+        if rot then
+            ResolveList(rot.list)
+            ResolveList(rot.aoeList)
+            if rot.aoeBuff then ResolveName(rot.aoeBuff) end
+        end
+
+        local warn = CONFIG.warning
+        if warn then
+            if warn.name then ResolveName(warn) end
+            ResolveList(warn.auras)
+        end
+    end
+
+    ResolveConfig()
+
+    -- =======================================================================
     -- DATABASE
     -- Saved in TrackerCoreDB. A LoadOnDemand addon's own saved variables are
     -- not ready early enough, so we adopt the old per-module table on first
@@ -198,7 +259,10 @@ function Core:InitModule(CONFIG)
         return actionBarNames
     end
 
-    local function IsSpellKnown(spellName)
+    -- Deliberately not called IsSpellKnown: a local with that name shadows
+    -- the client API of the same name, and step 2 below would then call this
+    -- function again with the spell ID and recurse until the stack blows.
+    local function KnowsSpell(spellName)
         if not spellName or spellName == "" then return false end
 
         if knownGen[spellName] == knownGeneration then
@@ -211,7 +275,7 @@ function Core:InitModule(CONFIG)
         if GetSpellbookNames()[spellName] then
             known = true
         else
-            -- 2: IsSpellKnown/IsPlayerSpell via the spell ID
+            -- 2: the client's IsSpellKnown/IsPlayerSpell, via the spell ID
             known = false
             local _, _, spellID = GetSpellInfo(spellName)
             if spellID then
@@ -243,7 +307,7 @@ function Core:InitModule(CONFIG)
 
     -- alwaysShow: procs and set bonuses that are not in the spellbook.
     local function IsTracked(data)
-        return data.alwaysShow or IsSpellKnown(data.name)
+        return data.alwaysShow or KnowsSpell(NameOf(data))
     end
 
     -- Signature of the currently-known spells, so an unchanged rebuild is skipped.
@@ -279,7 +343,7 @@ function Core:InitModule(CONFIG)
         if data.fixedIcon and data.icon and data.icon ~= "" then
             return data.icon
         end
-        local ok, tex = pcall(GetSpellTexture, data.spellID or data.name)
+        local ok, tex = pcall(GetSpellTexture, data.spellID or NameOf(data))
         if ok and tex and tex ~= "" then
             return tex
         end
@@ -655,7 +719,7 @@ function Core:InitModule(CONFIG)
                 local icon = CreateIcon(mainFrame, size)
                 icon:SetPoint("TOP", mainFrame, "TOP", startX + slot * (size + spacing), y)
                 icon.texture:SetTexture(GetIconTexture(data))
-                table.insert(elementsTable, { frame = icon, name = data.name, glowWhenReady = data.glowWhenReady })
+                table.insert(elementsTable, { frame = icon, name = NameOf(data), glowWhenReady = data.glowWhenReady })
             end
         end
 
@@ -700,9 +764,9 @@ function Core:InitModule(CONFIG)
                 if list then
                     for _, entry in ipairs(list) do
                         if entry.spellID then
-                            entry.rtName = GetSpellInfo(entry.spellID) or entry.name
+                            entry.rtName = GetSpellInfo(entry.spellID) or NameOf(entry)
                         else
-                            entry.rtName = entry.name
+                            entry.rtName = NameOf(entry)
                         end
                         -- Resolve the art by name first (the lookup the
                         -- cooldown row uses), then by spell ID.
@@ -851,7 +915,7 @@ function Core:InitModule(CONFIG)
                 icon.texture:SetTexture(GetIconTexture(data))
                 icon:Hide()
                 table.insert(elements.abilities, {
-                    frame = icon, name = data.name, size = data.size,
+                    frame = icon, name = NameOf(data), size = data.size,
                     showCount = data.showCount, spellID = data.spellID,
                     altAuras = data.altAuras, alwaysVisible = data.alwaysVisible,
                     group = data.group, playerOnly = data.playerOnly
@@ -888,17 +952,21 @@ function Core:InitModule(CONFIG)
     -- Undead check for the rotation (Holy Wrath). UnitCreatureType is
     -- localized in 3.3.5a and there is no creature-type ID API, so the
     -- known strings for the major clients are matched; enUS is the
-    -- reference.
+    -- reference. The non-Latin ones are written as byte escapes because a
+    -- client hands the string back in its own legacy codepage (GBK, Big5,
+    -- CP949, CP1251), not UTF-8: a UTF-8 literal in this file can never
+    -- equal what UnitCreatureType returns, and keeping the source ASCII
+    -- also means no editor can re-encode it by accident.
     local UNDEAD_TYPES = {
-        ["Undead"] = true,      -- enUS
-        ["Untoter"] = true,     -- deDE
-        ["Mort-vivant"] = true, -- frFR
-        ["No-muerto"] = true,   -- esES
-        ["No muerto"] = true,   -- esMX
-        ["Нежить"] = true,      -- ruRU
-        ["亡灵"] = true,         -- zhCN
-        ["不死"] = true,         -- zhTW
-        ["언데드"] = true       -- koKR
+        ["Undead"] = true,                  -- enUS
+        ["Untoter"] = true,                 -- deDE
+        ["Mort-vivant"] = true,             -- frFR
+        ["No-muerto"] = true,               -- esES
+        ["No muerto"] = true,               -- esMX
+        ["\205\229\230\232\242\252"] = true, -- ruRU, CP1251
+        ["\205\246\193\233"] = true,         -- zhCN, GBK
+        ["\164\163\166\186"] = true,         -- zhTW, Big5
+        ["\190\240\181\165\181\229"] = true  -- koKR, CP949
     }
 
     local function IsUndead(unit)
@@ -1065,10 +1133,10 @@ function Core:InitModule(CONFIG)
     local function FindAbilityAura(data)
         local playerOnly = data.playerOnly
         local found, remaining, auraStart, auraDuration, auraCount =
-            GetPlayerAura(data.name, data.spellID, playerOnly)
+            GetPlayerAura(NameOf(data), data.spellID, playerOnly)
         if found then return found, remaining, auraStart, auraDuration, auraCount end
         found, remaining, auraStart, auraDuration, auraCount =
-            GetTargetAura(data.name, data.spellID, playerOnly)
+            GetTargetAura(NameOf(data), data.spellID, playerOnly)
         if found then return found, remaining, auraStart, auraDuration, auraCount end
 
         local alts = data.altAuras
@@ -1076,10 +1144,10 @@ function Core:InitModule(CONFIG)
             for i = 1, #alts do
                 local alt = alts[i]
                 found, remaining, auraStart, auraDuration, auraCount =
-                    GetPlayerAura(alt.name, alt.spellID)
+                    GetPlayerAura(NameOf(alt), alt.spellID)
                 if found then return found, remaining, auraStart, auraDuration, auraCount end
                 found, remaining, auraStart, auraDuration, auraCount =
-                    GetTargetAura(alt.name, alt.spellID)
+                    GetTargetAura(NameOf(alt), alt.spellID)
                 if found then return found, remaining, auraStart, auraDuration, auraCount end
             end
         end
@@ -1101,7 +1169,7 @@ function Core:InitModule(CONFIG)
             local frame = data.frame
 
             local remaining = 0
-            local start, duration = GetSpellCooldown(data.name)
+            local start, duration = GetSpellCooldown(NameOf(data))
             if start and duration then
                 remaining = (start + duration) - nowTime
                 if remaining > 0 and remaining <= 2.0 and duration <= 2.0 then
@@ -1183,7 +1251,7 @@ function Core:InitModule(CONFIG)
             -- AoE mode: the buff swaps the priority list.
             local list = cfg.list
             if cfg.aoeBuff and cfg.aoeList then
-                if GetPlayerAura(cfg.aoeBuff.name, cfg.aoeBuff.spellID) then
+                if GetPlayerAura(NameOf(cfg.aoeBuff), cfg.aoeBuff.spellID) then
                     list = cfg.aoeList
                 end
             end
@@ -1195,7 +1263,7 @@ function Core:InitModule(CONFIG)
                 -- Match by the name the client itself reports for
                 -- the spell ID, so localized and rank-suffixed
                 -- spellbooks resolve the same way as RetRotation.
-                local spellName = entry.rtName or entry.name
+                local spellName = entry.rtName or NameOf(entry)
                 -- RetRotation's inclusion test: GetSpellCooldown only
                 -- returns data for spells the player can use, so no
                 -- separate spellbook check is needed.
@@ -1203,7 +1271,7 @@ function Core:InitModule(CONFIG)
                 if not start then
                     -- The client may report a different name for the
                     -- ID; fall back to the configured name.
-                    spellName = entry.name
+                    spellName = NameOf(entry)
                     start, duration = GetSpellCooldown(spellName)
                 end
 
@@ -1591,7 +1659,7 @@ function Core:InitModule(CONFIG)
             if warn then
                 local text
                 if CONFIG.warning.type == "upkeep" then
-                    local found, remaining = GetPlayerAura(CONFIG.warning.name)
+                    local found, remaining = GetPlayerAura(NameOf(CONFIG.warning))
                     text = (found and remaining > 0) and "" or CONFIG.warning.text
                 elseif CONFIG.warning.type == "auras" then
                     -- Name every missing upkeep buff; skip spells we don't know.
@@ -1600,8 +1668,8 @@ function Core:InitModule(CONFIG)
                     local missing = ""
                     local familyOrder, familyState = {}, {}
                     for _, entry in ipairs(CONFIG.warning.auras) do
-                        if IsSpellKnown(entry.name) then
-                            local found, remaining = GetPlayerAura(entry.name, entry.spellID)
+                        if KnowsSpell(NameOf(entry)) then
+                            local found, remaining = GetPlayerAura(NameOf(entry), entry.spellID)
                             if entry.family then
                                 local state = familyState[entry.family]
                                 if not state then

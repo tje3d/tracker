@@ -3,6 +3,31 @@
 All notable changes to **Tracker**, a modular class HUD for World of Warcraft
 3.3.5a (WotLK). Newest first.
 
+## 1.6.0 — 2026-12-03
+
+### Added
+- **Localized clients.** The HUD now works on every client language, not just
+  enUS. A config still names its spells in English, but the core resolves each
+  entry to its spell ID and then asks the client for the name *it* uses, which
+  is what `UnitAura`, the spellbook and `GetSpellCooldown` answer with. New
+  `TrackerCore/SpellIDs.lua` holds the name → ID table for every spell the nine
+  class modules name (231 entries, taken from the 3.3.5a spell database).
+
+### Fixed
+- **Empty HUD on non-English clients.** Reported on the Chinese client: the
+  addon loaded but drew nothing. Every lookup was by English name, so on a
+  localized client no spell was ever "known" and every icon was filtered out —
+  only the entries that carried a `spellID` survived. Reported in #2.
+- **Stack overflow in the spell-known check.** The local helper was named
+  `IsSpellKnown`, shadowing the client API of the same name, so its
+  "is this spell ID known" branch called itself forever. Any entry that was not
+  in the spellbook — an untalented ability, or a warning-bar aura — could abort
+  the UI build with `stack overflow`.
+- **Undead detection on non-Latin clients.** `UnitCreatureType` returns the
+  creature type in the client's own codepage (GBK, Big5, CP949, CP1251), which
+  never equals a UTF-8 literal in the source. The table is now written as byte
+  escapes, so the Holy Wrath rotation entry also works on those clients.
+
 ## 1.5.0 — 2026-10-04
 
 ### Added
